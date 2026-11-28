@@ -1,0 +1,11 @@
+node_modules/
+# Never commit Flash inputs or converted output (often third-party copyrighted content)
+*.swf
+*.fla
+out/
+output/
+dist/
+dumps/
+*.log
+.DS_Store
+Thumbs.db

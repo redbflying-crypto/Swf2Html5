@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// swf2html5 command-line interface.
+import { readdirSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { loadSwf } from "../src/parse.mjs";
+import { dumpSwf, summarize } from "../src/dump.mjs";
+
+const USAGE = `swf2html5 - inspect and decompile Adobe Flash (SWF) files for HTML5 rebuilds
+
+Usage:
+  swf2html5 info <file.swf> [--json]          Header, character counts, ActionScript version
+  swf2html5 dump <file.swf> [-o out.txt]      Full dump: dictionary, timelines, buttons, AVM1 disassembly
+  swf2html5 census <dir> [--json]             Summarize every .swf under a directory
+  swf2html5 help                              Show this help
+`;
+
+function findSwfs(dir) {
+  const out = [];
+  (function walk(d) {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      const st = statSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (f.toLowerCase().endsWith(".swf")) out.push(p);
+    }
+  })(dir);
+  return out.sort();
+}
+
+function main(argv) {
+  const [cmd, target, ...rest] = argv;
+  const json = rest.includes("--json");
+  const oIdx = rest.indexOf("-o");
+  const outFile = oIdx >= 0 ? rest[oIdx + 1] : null;
+  switch (cmd) {
+    case "info": {
+      if (!target) return fail("info needs a .swf path");
+      const s = summarize(loadSwf(resolve(target)));
+      console.log(json ? JSON.stringify(s, null, 2) : Object.entries(s).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("\n"));
+      return 0;
+    }
+    case "dump": {
+      if (!target) return fail("dump needs a .swf path");
+      const text = dumpSwf(loadSwf(resolve(target)));
+      if (outFile) writeFileSync(outFile, text); else console.log(text);
+      return 0;
+    }
+    case "census": {
+      if (!target) return fail("census needs a directory");
+      const rows = [];
+      let failed = 0;
+      for (const f of findSwfs(resolve(target))) {
+        try { rows.push(summarize(loadSwf(f))); }
+        catch (e) { failed++; rows.push({ file: f, error: e.message }); }
+      }
+      if (json) { console.log(JSON.stringify(rows, null, 2)); return failed ? 1 : 0; }
+      const totals = {};
+      for (const r of rows) {
+        if (r.error) { console.log(`ERROR ${r.file}: ${r.error}`); continue; }
+        console.log(`${r.file}  v${r.version} ${r.width}x${r.height} ${r.frameRate}fps ${r.frameCount}fr ${r.actionScript}`);
+        for (const [k, v] of Object.entries(r.characters)) totals[k] = (totals[k] || 0) + v;
+      }
+      console.log(`\n${rows.length} files, ${failed} failed. Characters: ${JSON.stringify(totals)}`);
+      return failed ? 1 : 0;
+    }
+    case undefined: case "help": case "--help": case "-h":
+      console.log(USAGE); return 0;
+    default:
+      return fail(`unknown command "${cmd}"`);
+  }
+}
+function fail(msg) { console.error(`swf2html5: ${msg}\n\n${USAGE}`); return 2; }
+
+process.exitCode = main(process.argv.slice(2));

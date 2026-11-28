@@ -1,0 +1,31 @@
+{
+  "name": "swf2html5",
+  "version": "0.1.0",
+  "description": "Inspect, decompile and convert Adobe Flash (SWF, ActionScript 1/2) content for HTML5 rebuilds",
+  "type": "module",
+  "bin": {
+    "swf2html5": "bin/swf2html5.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "flash",
+    "swf",
+    "actionscript",
+    "avm1",
+    "decompiler",
+    "html5",
+    "converter"
+  ]
+}
