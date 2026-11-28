@@ -6,6 +6,7 @@ import { loadSwf } from "../src/parse.mjs";
 import { dumpSwf, summarize } from "../src/dump.mjs";
 import { exportSwf } from "../src/export.mjs";
 import { SvgRenderer } from "../src/svg/render.mjs";
+import { buildProject } from "../src/build.mjs";
 
 const USAGE = `swf2html5 - inspect and decompile Adobe Flash (SWF) files for HTML5 rebuilds
 
@@ -17,6 +18,8 @@ Usage:
                                               Export shapes, morphs, text, fonts, buttons, sprites,
                                               bitmaps, sounds and frame snapshots (SVG/PNG/JPEG/MP3/JSON)
   swf2html5 frame <file.swf> <n> -o out.svg   Render root frame n (1-based) as an SVG snapshot
+  swf2html5 build <file.swf|dir> <outdir> [--main main.swf] [--quiet]
+                                              Convert SWFs into an HTML5 site (runtime + movie packages)
   swf2html5 help                              Show this help
 `;
 
@@ -77,6 +80,19 @@ function main(argv) {
       console.log(`exported to ${resolve(out)}\n${counts}`);
       if (m.warnings.length) console.log(`warnings (${m.warnings.length}):\n  ` + m.warnings.slice(0, 20).join("\n  "));
       return 0;
+    }
+    case "build": {
+      const out = rest.find((a) => !a.startsWith("-"));
+      if (!target || !out) return fail("build needs a .swf file or folder and an output directory");
+      const mIdx = rest.indexOf("--main");
+      const main = mIdx >= 0 ? rest[mIdx + 1] : null;
+      const t = Date.now();
+      const r = buildProject(resolve(target), resolve(out), { main, log: rest.includes("--quiet") ? () => {} : (s) => console.log(s) });
+      const errors = r.movies.filter((m) => m.error);
+      const warnings = r.movies.reduce((n, m) => n + (m.warnings?.length ?? 0), 0);
+      console.log(`\nbuilt ${r.movies.length - errors.length}/${r.movies.length} movies, copied ${r.copied} assets, ${warnings} warnings, ${((Date.now() - t) / 1000).toFixed(1)} s`);
+      console.log(`open ${resolve(out, "index.html")} through a web server (e.g. npx http-server ${out})`);
+      return errors.length ? 1 : 0;
     }
     case "frame": {
       const n = Number(rest[0]);

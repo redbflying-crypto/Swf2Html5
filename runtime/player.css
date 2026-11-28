@@ -1,0 +1,5 @@
+html, body { margin: 0; height: 100%; background: #1d1f21; }
+.swf2html5-stage { position: relative; width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden; font: 14px system-ui, sans-serif; color: #ddd; }
+.swf2html5-svg { width: 100%; height: 100%; display: block; outline: none; user-select: none; -webkit-user-select: none; touch-action: none; }
+.swf2html5-audio { position: absolute; right: 12px; bottom: 12px; padding: 8px 12px; border: 0; border-radius: 6px; background: #0a6cff; color: #fff; font: inherit; cursor: pointer; }
+.swf2html5-quit .swf2html5-svg { opacity: 0.3; }

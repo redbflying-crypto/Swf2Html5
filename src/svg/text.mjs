@@ -14,19 +14,27 @@ const glyphCache = new WeakMap();
 export function glyphD(font, i) {
   let a = glyphCache.get(font);
   if (!a) { a = []; glyphCache.set(font, a); }
-  if (a[i] === undefined) a[i] = glyphPathData(font.glyphs[i]?.records ?? []);
+  if (a[i] === undefined) {
+    const g = font.glyphs[i];
+    a[i] = g?.d !== undefined ? g.d : glyphPathData(g?.records ?? []); // fonts loaded from JSON carry path data
+  }
   return a[i];
 }
 
 /**
  * Registry of glyph <path> defs shared by one SVG document.
- * use(font, index) returns the element id and records the def once.
+ * use(font, index) returns the element id and records the def once;
+ * `onNew(id, markup)` lets a live document insert defs as they appear.
  */
 export class GlyphRegistry {
-  constructor(prefix = "g") { this.prefix = prefix; this.defs = new Map(); }
+  constructor(prefix = "g", onNew = null) { this.prefix = prefix; this.defs = new Map(); this.onNew = onNew; }
   use(font, i) {
     const id = `${this.prefix}${font.id}_${i}`;
-    if (!this.defs.has(id)) this.defs.set(id, `<path id="${id}" d="${glyphD(font, i)}" fill-rule="evenodd"/>`);
+    if (!this.defs.has(id)) {
+      const m = `<path id="${id}" d="${glyphD(font, i)}" fill-rule="evenodd"/>`;
+      this.defs.set(id, m);
+      this.onNew?.(id, m);
+    }
     return id;
   }
   markup() { return [...this.defs.values()].join(""); }
@@ -126,8 +134,14 @@ export function parseFlashHtml(html, base) {
 }
 
 /** Pick the embedded font for a face name + style, falling back to `fallback`. */
+const fontLists = new WeakMap();
 export function resolveFont(dict, face, bold, italic, fallback) {
-  const fonts = [...dict.values()].filter((c) => c.type === "font" && c.glyphs.length);
+  let fonts = fontLists.get(dict);
+  if (!fonts || fonts.size !== dict.size) {
+    fonts = [...dict.values()].filter((c) => c.type === "font" && c.glyphs.length);
+    fonts.size = dict.size;
+    fontLists.set(dict, fonts);
+  }
   const norm = (s) => (s ?? "").toLowerCase().replace(/[\s-]+/g, " ").replace(/\s*\(embd\)$/, "").trim();
   const want = norm(face);
   const named = (n) => fonts.filter((f) => norm(f.name) === n || norm(f.fullName) === n);
@@ -139,26 +153,39 @@ export function resolveFont(dict, face, bold, italic, fallback) {
   return cands[0] ?? fallback;
 }
 
-const GUTTER = 40; // Flash text fields have a 2px inner gutter
 
-/** Lay out and render a DefineEditText (initial text or `textOverride`) to SVG. */
-export function editTextToSvg(e, dict, glyphs, ctx, textOverride) {
+export const GUTTER = 40; // Flash text fields have a 2px inner gutter
+
+/** Default text format of an edit field (sizes in px like ActionScript's TextFormat). */
+export function baseFormat(e, dict) {
   const baseFont = dict.get(e.font);
-  const base = {
-    face: baseFont?.name, size: (e.height ?? 240) / 20, color: e.color ?? [0, 0, 0, 255],
-    bold: !!baseFont?.bold, italic: !!baseFont?.italic, align: e.align ?? "left", letterSpacing: 0,
+  return {
+    face: e.fontClass ?? baseFont?.name, size: (e.height ?? 240) / 20, color: e.color ?? [0, 0, 0, 255],
+    bold: !!baseFont?.bold, italic: !!baseFont?.italic, underline: false, align: e.align ?? "left", letterSpacing: 0,
     leading: (e.leading ?? 0) / 20, indent: (e.indent ?? 0) / 20,
   };
-  let text = textOverride ?? e.text ?? "";
-  if (e.password) text = "*".repeat(text.length);
-  const paras = e.html ? parseFlashHtml(text, base) : text.split(/\r\n|\r|\n/).map((t) => ({ align: base.align, indent: base.indent, leading: base.leading, runs: t ? [{ text: t, fmt: base }] : [] }));
-  const b = e.bounds;
-  const left = b.xmin + GUTTER + (e.leftMargin ?? 0);
-  const width = b.xmax - b.xmin - 2 * GUTTER - (e.leftMargin ?? 0) - (e.rightMargin ?? 0);
-  const wrap = e.wordWrap && e.multiline !== false;
+}
 
-  let y = b.ymin + GUTTER;
-  let out = "";
+/** Plain text to paragraphs with one format. */
+export function plainParagraphs(text, fmt) {
+  return text.split(/\r\n|\r|\n/).map((t) => ({ align: fmt.align, indent: fmt.indent, leading: fmt.leading, runs: t ? [{ text: t, fmt }] : [] }));
+}
+
+/**
+ * Lay out paragraphs inside a text field.
+ * @param {object} f - field geometry: { bounds, wordWrap, multiline, leftMargin, rightMargin, font (default font id) }
+ * @param {Array} paras - from parseFlashHtml / plainParagraphs
+ * @param {Map} dict - characters incl. fonts
+ * @param {GlyphRegistry} glyphs
+ * @returns {{ markup: string, textWidth: number, textHeight: number }} sizes in twips
+ */
+export function layoutText(f, paras, dict, glyphs) {
+  const baseFont = dict.get(f.font);
+  const b = f.bounds;
+  const left = b.xmin + GUTTER + (f.leftMargin ?? 0);
+  const width = b.xmax - b.xmin - 2 * GUTTER - (f.leftMargin ?? 0) - (f.rightMargin ?? 0);
+  const wrap = f.wordWrap && f.multiline !== false;
+  let y = b.ymin + GUTTER, out = "", maxW = 0;
   for (const p of paras) {
     // Split runs into words (keeping trailing spaces) with measured glyphs.
     const tokens = [];
@@ -170,10 +197,11 @@ export function editTextToSvg(e, dict, glyphs, ctx, textOverride) {
         const gl = [];
         let wx = 0, trimW = 0; // trimW = width without trailing whitespace
         for (const ch of w) {
-          const gi = map.get(ch.codePointAt(0)) ?? (ch === " " ? map.get(32) : undefined);
-          const adv = gi !== undefined && font.advances ? font.advances[gi] * scale : sizeTw * 0.5;
+          const code = ch.codePointAt(0);
+          const gi = map.get(code) ?? (code === 0xa0 || code === 9 ? map.get(32) : undefined);
+          const adv = gi !== undefined && font.advances ? font.advances[gi] * scale : sizeTw * (code === 9 ? 2 : 0.5);
           gl.push({ gi, x: wx, ch });
-          wx += adv + run.fmt.letterSpacing * 20;
+          wx += adv + (run.fmt.letterSpacing ?? 0) * 20;
           if (!/\s/.test(ch)) trimW = wx;
         }
         tokens.push({ gl, w: wx, trimW, font, scale, sizeTw, fmt: run.fmt });
@@ -182,7 +210,7 @@ export function editTextToSvg(e, dict, glyphs, ctx, textOverride) {
     // Break into lines.
     const lines = [];
     let line = { items: [], w: 0 };
-    const firstIndent = p.indent * 20;
+    const firstIndent = (p.indent ?? 0) * 20;
     for (const t of tokens) {
       const avail = width - (lines.length === 0 ? firstIndent : 0);
       if (wrap && line.items.length && line.w + t.trimW > avail) { lines.push(line); line = { items: [], w: 0 }; }
@@ -193,22 +221,43 @@ export function editTextToSvg(e, dict, glyphs, ctx, textOverride) {
     for (const [li, ln] of lines.entries()) {
       let asc = 0, desc = 0;
       for (const { t } of ln.items) { asc = Math.max(asc, (t.font.ascent ?? t.font.emSize * 0.8) * t.scale); desc = Math.max(desc, (t.font.descent ?? t.font.emSize * 0.2) * t.scale); }
-      if (!ln.items.length) { const f = baseFont; const s = base.size * 20 / (f?.emSize ?? 1024); asc = (f?.ascent ?? 820) * s; desc = (f?.descent ?? 200) * s; }
+      if (!ln.items.length) {
+        const fmtSize = p.runs[0]?.fmt.size ?? (f.height ?? 240) / 20;
+        const s = fmtSize * 20 / (baseFont?.emSize ?? 1024);
+        asc = (baseFont?.ascent ?? 820) * s; desc = (baseFont?.descent ?? 200) * s;
+      }
       const last = ln.items[ln.items.length - 1];
       const lineW = last ? last.x + last.t.trimW : 0;
       const indent = li === 0 ? firstIndent : 0;
+      maxW = Math.max(maxW, lineW + indent);
       const ax = p.align === "center" ? (width - indent - lineW) / 2 : p.align === "right" ? width - indent - lineW : 0;
       const baseline = y + asc;
-      for (const { t, x } of ln.items) for (const g of t.gl) {
-        if (g.gi === undefined || /\s/.test(g.ch)) continue;
-        out += glyphUse(glyphs.use(t.font, g.gi), left + indent + ax + x + g.x, baseline, t.scale, t.fmt.color);
+      for (const { t, x } of ln.items) {
+        for (const g of t.gl) {
+          if (g.gi === undefined || /\s/.test(g.ch)) continue;
+          out += glyphUse(glyphs.use(t.font, g.gi), left + indent + ax + x + g.x, baseline, t.scale, t.fmt.color);
+        }
+        if (t.fmt.underline && t.trimW > 0) {
+          out += `<rect x="${num(left + indent + ax + x)}" y="${num(baseline + t.sizeTw * 0.08)}" width="${num(t.trimW)}" height="${num(Math.max(20, t.sizeTw * 0.05))}" ${paint("fill", t.fmt.color)}/>`;
+        }
       }
-      y = baseline + desc + p.leading * 20;
+      y = baseline + desc + (p.leading ?? 0) * 20;
     }
   }
+  return { markup: out, textWidth: maxW, textHeight: y - (b.ymin + GUTTER) };
+}
+
+/** Lay out and render a DefineEditText (initial text or `textOverride`) to SVG. */
+export function editTextToSvg(e, dict, glyphs, ctx, textOverride) {
+  const base = baseFormat(e, dict);
+  let text = textOverride ?? e.text ?? "";
+  if (e.password) text = "*".repeat(text.length);
+  const paras = e.html ? parseFlashHtml(text, base) : plainParagraphs(text, base);
+  const { markup } = layoutText(e, paras, dict, glyphs);
+  const b = e.bounds;
   let border = "";
   if (e.border) border = `<rect x="${b.xmin}" y="${b.ymin}" width="${b.xmax - b.xmin}" height="${b.ymax - b.ymin}" fill="#ffffff" stroke="#000000" stroke-width="20"/>`;
   const cid = ctx.id();
   ctx.defs.push(`<clipPath id="${cid}"><rect x="${b.xmin}" y="${b.ymin}" width="${b.xmax - b.xmin}" height="${b.ymax - b.ymin}"/></clipPath>`);
-  return `<g data-var="${escapeXml(e.variable ?? "")}">${border}<g clip-path="url(#${cid})">${out}</g></g>`;
+  return `<g data-var="${escapeXml(e.variable ?? "")}">${border}<g clip-path="url(#${cid})">${markup}</g></g>`;
 }
