@@ -95,15 +95,37 @@ export function linePathData(edges) {
   return d;
 }
 
-/** Context passed while rendering: id prefix for defs and bitmap resolver. */
+/**
+ * Rewrite absolute M/L/Q/Z path data as relative m/l/q/z commands with minimal separators.
+ * Typically a third smaller for Flash shapes (twip coordinates). Decimals are kept to 1/100.
+ */
+export function compactPath(d) {
+  const toks = d.match(/[MLQZ]|-?\d+(?:\.\d+)?/g);
+  if (!toks) return d;
+  let out = "", x = 0, y = 0, sx = 0, sy = 0, i = 0;
+  const f = (v) => { const r = Math.round(v * 100) / 100; return Object.is(r, -0) ? "0" : String(r); };
+  const nums = (arr) => { let s = ""; arr.forEach((v, k) => { const t = f(v); s += (k > 0 && t[0] !== "-" ? " " : "") + t; }); return s; };
+  while (i < toks.length) {
+    const c = toks[i++];
+    if (c === "Z") { out += "z"; x = sx; y = sy; }
+    else if (c === "M") { const X = +toks[i++], Y = +toks[i++]; out += "m" + nums([X - x, Y - y]); x = sx = X; y = sy = Y; }
+    else if (c === "L") { const X = +toks[i++], Y = +toks[i++]; out += "l" + nums([X - x, Y - y]); x = X; y = Y; }
+    else if (c === "Q") { const CX = +toks[i++], CY = +toks[i++], X = +toks[i++], Y = +toks[i++]; out += "q" + nums([CX - x, CY - y, X - x, Y - y]); x = X; y = Y; }
+  }
+  return out;
+}
+
+/** Context passed while rendering: id prefix for defs, bitmap resolver, and `compact` path output. */
 export class DefsContext {
-  constructor(prefix, resolveBitmap) {
+  constructor(prefix, resolveBitmap, { compact = false } = {}) {
     this.prefix = prefix;
     this.resolveBitmap = resolveBitmap ?? (() => null);
     this.defs = [];
     this.n = 0;
+    this.compact = compact;
   }
   id() { return `${this.prefix}_${this.n++}`; }
+  path(d) { return this.compact ? compactPath(d) : d; }
 }
 
 const SPREAD = ["pad", "reflect", "repeat"];
@@ -172,13 +194,13 @@ export function shapeToSvg(shape, ctx) {
   for (const layer of buildLayers(shape.records, shape.fills, shape.lines)) {
     for (const [idx, edges] of [...layer.fillEdges].sort((a, b) => a[0] - b[0])) {
       const d = fillPathData(edges);
-      if (d) out += `<path d="${d}" ${fillPaint(ctx, layer.fills[idx - 1], "fill")}${rule}/>`;
+      if (d) out += `<path d="${ctx.path(d)}" ${fillPaint(ctx, layer.fills[idx - 1], "fill")}${rule}/>`;
     }
     for (const [idx, edges] of [...layer.lineEdges].sort((a, b) => a[0] - b[0])) {
       const ls = layer.lines[idx - 1];
       if (!ls) continue;
       const d = linePathData(edges);
-      if (d) out += `<path d="${d}" fill="none" ${strokeAttrs(ctx, ls)}/>`;
+      if (d) out += `<path d="${ctx.path(d)}" fill="none" ${strokeAttrs(ctx, ls)}/>`;
     }
   }
   return out;

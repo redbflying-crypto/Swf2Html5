@@ -24,8 +24,29 @@ export const OPS = {
 
 // A parsed action block: { code: [ {off, op, args, len} ], end }
 // Offsets are relative to the start of the block. Function bodies become {op:'DefineFunction', body:<block>}.
-export function parseActions(buf, start, end) {
-  return parseBlock(buf, start, end);
+// The original bytes are kept on the block as a non-enumerable `bytes` property, so the build
+// step can store compact bytecode instead of the decoded JSON form.
+export function parseActions(buf, start = 0, end = buf.length) {
+  const block = parseBlock(buf, start, end);
+  Object.defineProperty(block, "bytes", { value: buf.subarray(start, end), enumerable: false });
+  return block;
+}
+
+/** Decode a base64 bytecode string (as written by the build step) into a block. Browser and Node. */
+export function parseActionsBase64(s) {
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return parseActions(bytes, 0, bytes.length);
+}
+
+/** Encode a parsed block's original bytecode as base64. */
+export function actionsToBase64(block) {
+  const b = block.bytes;
+  if (!b) throw new Error("block has no original bytes");
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 function parseBlock(buf, start, end) {
@@ -36,7 +57,7 @@ function parseBlock(buf, start, end) {
     const op = buf[p++];
     if (op === 0) { code.push({ off, op: "End" }); break; }
     let len = 0;
-    if (op >= 0x80) { len = buf.readUInt16LE(p); p += 2; }
+    if (op >= 0x80) { len = buf[p] | (buf[p + 1] << 8); p += 2; }
     const r = new Reader(buf, p, p + len);
     const a = { off, op: OPS[op] ?? `Op_${op.toString(16)}` };
     switch (op) {

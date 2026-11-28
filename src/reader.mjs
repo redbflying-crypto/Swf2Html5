@@ -1,7 +1,17 @@
-// Low-level SWF byte/bit reader.
+// Low-level SWF byte/bit reader. Works on any Uint8Array (Node Buffer or browser bytes).
+const views = new WeakMap();
+const utf8 = new TextDecoder("utf-8");
+const f64 = new DataView(new ArrayBuffer(8));
+function viewOf(buf) {
+  let v = views.get(buf);
+  if (!v) { v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength); views.set(buf, v); }
+  return v;
+}
+
 export class Reader {
   constructor(buf, pos = 0, end = buf.length) {
     this.b = buf;
+    this.dv = viewOf(buf);
     this.pos = pos;
     this.end = end;
     this.bitPos = 0; // bits consumed in current byte (0 = aligned)
@@ -10,21 +20,20 @@ export class Reader {
   align() { this.bitPos = 0; }
   eof() { return this.pos >= this.end; }
   u8() { this.align(); return this.b[this.pos++]; }
-  u16() { this.align(); const v = this.b.readUInt16LE(this.pos); this.pos += 2; return v; }
-  s16() { this.align(); const v = this.b.readInt16LE(this.pos); this.pos += 2; return v; }
-  u32() { this.align(); const v = this.b.readUInt32LE(this.pos); this.pos += 4; return v; }
-  s32() { this.align(); const v = this.b.readInt32LE(this.pos); this.pos += 4; return v; }
-  f32() { this.align(); const v = this.b.readFloatLE(this.pos); this.pos += 4; return v; }
+  u16() { this.align(); const v = this.dv.getUint16(this.pos, true); this.pos += 2; return v; }
+  s16() { this.align(); const v = this.dv.getInt16(this.pos, true); this.pos += 2; return v; }
+  u32() { this.align(); const v = this.dv.getUint32(this.pos, true); this.pos += 4; return v; }
+  s32() { this.align(); const v = this.dv.getInt32(this.pos, true); this.pos += 4; return v; }
+  f32() { this.align(); const v = this.dv.getFloat32(this.pos, true); this.pos += 4; return v; }
   fixed() { return this.s32() / 65536; }
   fixed8() { return this.s16() / 256; }
   // AVM1 double: two little-endian 32-bit words, high word first.
   f64swf() {
     this.align();
-    const t = Buffer.alloc(8);
-    this.b.copy(t, 4, this.pos, this.pos + 4);
-    this.b.copy(t, 0, this.pos + 4, this.pos + 8);
+    f64.setUint32(4, this.dv.getUint32(this.pos, true), true);
+    f64.setUint32(0, this.dv.getUint32(this.pos + 4, true), true);
     this.pos += 8;
-    return t.readDoubleLE(0);
+    return f64.getFloat64(0, true);
   }
   bytes(n) { this.align(); const v = this.b.subarray(this.pos, this.pos + n); this.pos += n; return v; }
   rest() { return this.bytes(this.end - this.pos); }
@@ -32,7 +41,7 @@ export class Reader {
     this.align();
     let e = this.pos;
     while (e < this.end && this.b[e] !== 0) e++;
-    const s = this.b.toString("utf8", this.pos, e);
+    const s = utf8.decode(this.b.subarray(this.pos, e));
     this.pos = e + 1;
     return s;
   }

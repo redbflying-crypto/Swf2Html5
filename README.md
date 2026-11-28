@@ -81,10 +81,24 @@ site/
   <path>/<name>.movie.json       one package per SWF: timelines, symbols, SVG, ActionScript
   <path>/<name>_files/           bitmaps and sounds of that movie
   <path>/*.xml|png|mp3|...       non-SWF assets copied from the source tree
+  swf2html5/files.json           every file in the site, for case-insensitive path lookups
 ```
 
 `loadMovie("chapters/x.swf")` and friends are mapped to `chapters/x.movie.json`, so
 relative paths used by the original ActionScript keep working.
+
+Packages are kept small (format version 2): ActionScript is stored as the original
+bytecode in base64 and decoded in the browser on first use (about 8× smaller than the
+decoded JSON form), and shape and glyph outlines use relative path commands (about a
+third smaller). For a 233-file e-learning course this brought the site from 1.1 GB to
+690 MB, under GitHub Pages' 1 GB limit.
+
+**Case-sensitive hosting.** Flash on Windows ignored upper/lower case in file names, so
+old content often loads `flarm.swf` when the file is `FLARM.swf`. GitHub Pages and Linux
+servers return 404 for that. The player loads `swf2html5/files.json` at startup and
+corrects the case of every path it requests (`loadMovie`, `XML.load`, `loadSound`,
+images), including paths the scripts build at run time. The build log lists the
+mismatches it can see in script literals.
 
 ### How the player works
 

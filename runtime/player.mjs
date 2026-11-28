@@ -5,6 +5,7 @@ import { DisplayObject, MovieClip, Button, TextField, Graphic, Morph, installDis
 import { shapeToSvg, DefsContext } from "../src/svg/shape.mjs";
 import { morphAt } from "../src/svg/morph.mjs";
 import { GlyphRegistry } from "../src/svg/text.mjs";
+import { parseActionsBase64 } from "../src/avm1.mjs";
 
 const BUTTON_EVENTS = ["onPress", "onRelease", "onReleaseOutside", "onRollOver", "onRollOut", "onDragOver", "onDragOut"];
 const KEYPRESS_CODES = { ArrowLeft: 1, ArrowRight: 2, Home: 3, End: 4, Insert: 5, Delete: 6, Backspace: 8, Enter: 13, ArrowUp: 14, ArrowDown: 15, PageUp: 16, PageDown: 17, Tab: 18, Escape: 19 };
@@ -28,7 +29,15 @@ class Movie {
   fix(markup) {
     return markup.replace(/(\bid="|url\(#|href="#)/g, `$1${this.prefix}`).split("$BASE$").join(this.base);
   }
-  block(i) { return this.data.blocks[i]; }
+  /** Action block i, decoded from base64 bytecode on first use (format 2) or stored decoded (format 1). */
+  block(i) {
+    const b = this.data.blocks[i];
+    if (typeof b !== "string") return b;
+    this.decoded ??= new Map();
+    let d = this.decoded.get(i);
+    if (!d) { d = parseActionsBase64(b); this.decoded.set(i, d); }
+    return d;
+  }
   ensureChar(id) {
     const key = `${this.prefix}c${id}`;
     if (!this.defined.has(key)) {
@@ -193,7 +202,41 @@ export class Player {
   }
 
   // ---------------- loading ----------------
-  resolveUrl(url) { return new URL(url, document.baseURI).href; }
+  /**
+   * Absolute URL for a path used by the movie. Flash on Windows ignored upper/lower case in file
+   * names; case-sensitive web servers don't. With the build's file list (swf2html5/files.json),
+   * a path that only matches when case is ignored is corrected to the real file name.
+   */
+  resolveUrl(url) {
+    const u = new URL(url, document.baseURI);
+    const idx = this.fileIndex;
+    if (idx && u.origin === idx.root.origin && u.pathname.startsWith(idx.root.pathname)) {
+      const rel = decodeURIComponent(u.pathname.slice(idx.root.pathname.length));
+      if (!idx.exact.has(rel)) {
+        const actual = idx.lower.get(rel.toLowerCase());
+        if (actual) {
+          if (this.debug) console.info(`[swf2html5] case corrected: ${rel} -> ${actual}`);
+          u.pathname = idx.root.pathname + actual.split("/").map(encodeURIComponent).join("/");
+        }
+      }
+    }
+    return u.href;
+  }
+  /** Call an event handler (onLoad, onUnload…) only if the object defines it, without debug warnings. */
+  callOptional(obj, name, args = []) {
+    if (typeof this.realm.getMember(obj, name) === "function") return this.realm.callMethod(obj, name, args);
+    return undefined;
+  }
+  /** Load swf2html5/files.json (written by the build) for case-insensitive path lookups. Optional. */
+  async loadFileIndex() {
+    try {
+      const root = new URL("../../", import.meta.url); // site root: <root>/swf2html5/runtime/player.mjs
+      const r = await fetch(new URL("swf2html5/files.json", root));
+      if (!r.ok) return;
+      const files = await r.json();
+      this.fileIndex = { root, exact: new Set(files), lower: new Map(files.map((f) => [f.toLowerCase(), f])) };
+    } catch { /* no index: paths are used as written */ }
+  }
   movieUrl(url) { return this.resolveUrl(url.replace(/\.swf(\?.*)?$/i, ".movie.json")); }
   async fetchText(url) {
     const r = await fetch(this.resolveUrl(url));
@@ -221,8 +264,15 @@ export class Player {
       });
     }));
     if (data.initActions) {
-      const r2 = await fetch(new URL(data.initActions, url).href);
-      movie.initActions = await r2.json();
+      // Shared by many movies: fetch and decode each bundle once.
+      const iurl = new URL(data.initActions, url).href;
+      this.initCache ??= new Map();
+      let p = this.initCache.get(iurl);
+      if (!p) {
+        p = fetch(iurl).then((r2) => r2.json()).then((list) => list.map((ia) => ({ spriteId: ia.spriteId, actions: typeof ia.actions === "string" ? parseActionsBase64(ia.actions) : ia.actions })));
+        this.initCache.set(iurl, p);
+      }
+      movie.initActions = await p;
     }
     this.moviesByUrl.set(url, movie);
     return movie;
@@ -230,6 +280,7 @@ export class Player {
 
   /** Load the main movie into level 0 and start playback. */
   async load(url, { flashVars = null } = {}) {
+    if (!this.fileIndex) await this.loadFileIndex();
     await this.loadMovieNum(url, 0, flashVars);
     this.start();
   }
@@ -280,7 +331,7 @@ export class Player {
       const img = document.createElementNS(SVGNS, "image");
       img.setAttribute("href", this.resolveUrl(url));
       const probe = new Image();
-      probe.onload = () => { if (clip.loadToken !== token) return; img.setAttribute("width", probe.naturalWidth * 20); img.setAttribute("height", probe.naturalHeight * 20); clip.loading = false; clip.el.appendChild(img); this.realm.callMethod(clip.as, "onLoad", []); this.afterScript(); };
+      probe.onload = () => { if (clip.loadToken !== token) return; img.setAttribute("width", probe.naturalWidth * 20); img.setAttribute("height", probe.naturalHeight * 20); clip.loading = false; clip.el.appendChild(img); this.callOptional(clip.as, "onLoad"); this.afterScript(); };
       probe.onerror = () => { clip.loading = false; };
       probe.src = this.resolveUrl(url);
       return;
@@ -385,7 +436,7 @@ export class Player {
       if (child.currentFrame === 0) { child.seek(1); }
       if (ctor) { try { R.call(ctor, child.as, [], ctor.prototype); } catch (e) { this.avm.report(e, child); } }
       child.clipEvent("load");
-      this.queueFn(() => { if (!child.removed) R.callMethod(child.as, "onLoad", []); }, child, true);
+      this.queueFn(() => { if (!child.removed) this.callOptional(child.as, "onLoad"); }, child, true);
       child.enterFrameScripts(1);
     } else if (child instanceof Button) {
       child.setState("up");
@@ -444,7 +495,7 @@ export class Player {
     if (c instanceof MovieClip) {
       for (const k of [...c.children.values()]) this.unloadTree(k);
       c.clipEvent("unload", true);
-      try { this.realm.callMethod(c.as, "onUnload", []); } catch (e) { this.avm.report(e, c); }
+      try { this.callOptional(c.as, "onUnload"); } catch (e) { this.avm.report(e, c); }
       this.sounds.forget(c);
     }
     if (c.maskTarget) this.setMask(c.maskTarget, null);

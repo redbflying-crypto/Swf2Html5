@@ -12,7 +12,8 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadSwf } from "./parse.mjs";
 import { bitmapToFile } from "./images.mjs";
-import { shapeToSvg, DefsContext } from "./svg/shape.mjs";
+import { shapeToSvg, DefsContext, compactPath } from "./svg/shape.mjs";
+import { actionsToBase64 } from "./avm1.mjs";
 import { staticTextToSvg, GlyphRegistry } from "./svg/text.mjs";
 import { fontToJson } from "./export.mjs";
 
@@ -20,13 +21,29 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const sha = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 const toPosix = (p) => p.split(sep).join("/");
 
-/** Convert one parsed SWF into a movie package object; writes assets into filesDir. */
+const FILE_REF = /\.(swf|xml|png|jpe?g|gif|mp3|txt|flv)$/i;
+/** String constants in a block (constant pools and pushed strings) that look like file names. */
+function fileRefs(block, out = new Set()) {
+  for (const a of block.code ?? []) {
+    for (const s of a.pool ?? []) if (FILE_REF.test(s)) out.add(s);
+    for (const v of a.values ?? []) if (v.t === "str" && FILE_REF.test(v.v)) out.add(v.v);
+    if (a.body) fileRefs(a.body, out);
+  }
+  return out;
+}
+
+/**
+ * Convert one parsed SWF into a movie package object; writes assets into filesDir.
+ * ActionScript blocks are stored as base64 bytecode (decoded by the runtime), shapes and
+ * glyphs use compact relative path data.
+ */
 export function buildMovie(swf, { filesDir, filesUrl, sharedDir, sharedUrl }) {
   const blocks = [];
   const blockIndex = new Map();
+  const refs = new Set();
   const addBlock = (b) => {
-    const key = JSON.stringify(b);
-    if (!blockIndex.has(key)) { blockIndex.set(key, blocks.length); blocks.push(b); }
+    const key = actionsToBase64(b);
+    if (!blockIndex.has(key)) { blockIndex.set(key, blocks.length); blocks.push(key); fileRefs(b, refs); }
     return blockIndex.get(key);
   };
   const ensureDir = (d) => { mkdirSync(d, { recursive: true }); return d; };
@@ -51,7 +68,9 @@ export function buildMovie(swf, { filesDir, filesUrl, sharedDir, sharedUrl }) {
   const fonts = {};
   for (const c of swf.dict.values()) {
     if (c.type !== "font" || !c.glyphs.length) continue;
-    const json = JSON.stringify(fontToJson(c));
+    const fj = fontToJson(c);
+    for (const g of fj.glyphs) g.d = compactPath(g.d);
+    const json = JSON.stringify(fj);
     const h = sha(json);
     const file = join(ensureDir(join(sharedDir, "fonts")), `${h}.json`);
     if (!existsSync(file)) writeFileSync(file, json);
@@ -87,7 +106,7 @@ export function buildMovie(swf, { filesDir, filesUrl, sharedDir, sharedUrl }) {
     try {
       switch (c.type) {
         case "shape": {
-          const ctx = new DefsContext(`s${c.id}`, resolveBitmap);
+          const ctx = new DefsContext(`s${c.id}`, resolveBitmap, { compact: true });
           const body = shapeToSvg(c, ctx);
           chars[c.id] = { type: "shape", bounds: c.bounds, svg: ctx.defs.join("") + body };
           break;
@@ -121,7 +140,8 @@ export function buildMovie(swf, { filesDir, filesUrl, sharedDir, sharedUrl }) {
   // #initclip blocks are usually identical framework code in every movie: share them.
   let initActions = null;
   if (swf.initActions.length) {
-    const json = JSON.stringify(swf.initActions.map((ia) => ({ spriteId: ia.spriteId, actions: ia.actions })));
+    for (const ia of swf.initActions) fileRefs(ia.actions, refs);
+    const json = JSON.stringify(swf.initActions.map((ia) => ({ spriteId: ia.spriteId, actions: actionsToBase64(ia.actions) })));
     const h = sha(json);
     const file = join(ensureDir(join(sharedDir, "init")), `${h}.json`);
     if (!existsSync(file)) writeFileSync(file, json);
@@ -129,7 +149,7 @@ export function buildMovie(swf, { filesDir, filesUrl, sharedDir, sharedUrl }) {
   }
 
   const movie = {
-    format: "swf2html5-movie", formatVersion: 1,
+    format: "swf2html5-movie", formatVersion: 2,
     swfVersion: swf.version, width: swf.frameSize.xmax / 20, height: swf.frameSize.ymax / 20,
     frameRate: swf.frameRate, frameCount: swf.frameCount, background: swf.bgColor,
     exports: swf.exports, imports: swf.imports, fonts, textGlyphs, chars,
@@ -137,7 +157,61 @@ export function buildMovie(swf, { filesDir, filesUrl, sharedDir, sharedUrl }) {
   };
   const st = streamFile(swf.soundStream, "root");
   if (st) movie.stream = st;
+  // Not part of the package: file names the scripts mention, for case-alias checks.
+  Object.defineProperty(movie, "fileRefs", { value: [...refs], enumerable: false });
   return movie;
+}
+
+/** All files under outDir as posix paths relative to it. */
+function listFiles(outDir) {
+  const out = [];
+  (function walk(d) {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) walk(p); else out.push(toPosix(relative(outDir, p)));
+    }
+  })(outDir);
+  return out.sort();
+}
+
+/**
+ * Case-sensitive web servers (GitHub Pages, Linux) don't find "flarm.swf" when the file is
+ * "FLARM.swf"; Windows and Flash did. Copies under a second spelling are impossible on Windows,
+ * so the build writes swf2html5/files.json (every file in the site) and the player corrects the
+ * case of each requested path against it. This reports the mismatches visible in script literals.
+ * @returns {Array<{movie: string, ref: string, actual: string}>}
+ */
+export function findCaseMismatches(files, refsByMovie) {
+  const exact = new Set(files);
+  const lower = new Map(files.map((f) => [f.toLowerCase(), f]));
+  const found = [];
+  const seen = new Set();
+  for (const [movieRel, refs] of refsByMovie) {
+    const dir = posix.dirname(movieRel);
+    for (const ref of refs) {
+      if (/^[a-z]+:/i.test(ref)) continue; // absolute URLs
+      const mapped = ref.replace(/^\.?\//, "").replace(/\.swf$/i, ".movie.json");
+      // Flash resolved relative to the HTML page; also try the movie's own folder.
+      for (const cand of [mapped, dir === "." ? null : posix.normalize(`${dir}/${mapped}`)]) {
+        if (!cand) continue;
+        if (exact.has(cand)) break;
+        const actual = lower.get(cand.toLowerCase());
+        if (!actual) continue;
+        if (!seen.has(cand)) { seen.add(cand); found.push({ movie: movieRel, ref, actual }); }
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+/** Write swf2html5/files.json, the list the player uses to fix the case of requested paths. */
+export function writeFileIndex(outDir) {
+  const dst = join(outDir, "swf2html5", "files.json");
+  mkdirSync(dirname(dst), { recursive: true });
+  const files = listFiles(outDir).filter((f) => f !== "swf2html5/files.json");
+  writeFileSync(dst, JSON.stringify(files));
+  return files;
 }
 
 /** Copy the runtime modules next to the output. */
@@ -145,6 +219,7 @@ export function writeRuntime(outDir) {
   const files = [
     ["runtime/player.mjs"], ["runtime/avm1.mjs"], ["runtime/globals.mjs"], ["runtime/display.mjs"], ["runtime/player.css"],
     ["src/svg/util.mjs"], ["src/svg/shape.mjs"], ["src/svg/morph.mjs"], ["src/svg/text.mjs"],
+    ["src/avm1.mjs"], ["src/reader.mjs"], // bytecode decoder for base64 action blocks
   ];
   for (const [f] of files) {
     const dst = join(outDir, "swf2html5", f);
@@ -201,6 +276,7 @@ export function buildProject(src, outDir, { main = null, log = () => {} } = {}) 
   mkdirSync(outDir, { recursive: true });
   const sharedDir = join(outDir, "shared");
   const movies = [];
+  const refsByMovie = new Map();
   for (const file of swfs.sort()) {
     const rel = toPosix(relative(srcRoot, file)).replace(/\.swf$/i, "");
     const depth = rel.split("/").length - 1;
@@ -212,6 +288,7 @@ export function buildProject(src, outDir, { main = null, log = () => {} } = {}) 
       const outFile = join(outDir, `${rel}.movie.json`);
       mkdirSync(dirname(outFile), { recursive: true });
       writeFileSync(outFile, JSON.stringify(movie));
+      refsByMovie.set(`${rel}.movie.json`, movie.fileRefs);
       movies.push({ rel, ms: Date.now() - t, warnings: movie.warnings });
       log(`${rel} (${Date.now() - t} ms)`);
     } catch (e) {
@@ -227,5 +304,8 @@ export function buildProject(src, outDir, { main = null, log = () => {} } = {}) 
   writeRuntime(outDir);
   const defaultMovie = main ? toPosix(main).replace(/\.swf$/i, "") : movies.find((m) => !m.error)?.rel;
   writeFileSync(join(outDir, "index.html"), indexHtml(defaultMovie ?? ""));
-  return { movies, copied: assets.length };
+  const files = writeFileIndex(outDir);
+  const caseMismatches = findCaseMismatches(files, refsByMovie);
+  for (const m of caseMismatches) log(`case mismatch (fixed by the player at run time): "${m.ref}" in ${m.movie} -> ${m.actual}`);
+  return { movies, copied: assets.length, caseMismatches };
 }
