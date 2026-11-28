@@ -1,6 +1,6 @@
 {
   "name": "swf2html5",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Inspect, decompile and convert Adobe Flash (SWF, ActionScript 1/2) content for HTML5 rebuilds",
   "type": "module",
   "bin": {

@@ -4,6 +4,8 @@ import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadSwf } from "../src/parse.mjs";
 import { dumpSwf, summarize } from "../src/dump.mjs";
+import { exportSwf } from "../src/export.mjs";
+import { SvgRenderer } from "../src/svg/render.mjs";
 
 const USAGE = `swf2html5 - inspect and decompile Adobe Flash (SWF) files for HTML5 rebuilds
 
@@ -11,6 +13,10 @@ Usage:
   swf2html5 info <file.swf> [--json]          Header, character counts, ActionScript version
   swf2html5 dump <file.swf> [-o out.txt]      Full dump: dictionary, timelines, buttons, AVM1 disassembly
   swf2html5 census <dir> [--json]             Summarize every .swf under a directory
+  swf2html5 export <file.swf> <outdir> [--force] [--no-frames] [--no-sprites] [--font-previews]
+                                              Export shapes, morphs, text, fonts, buttons, sprites,
+                                              bitmaps, sounds and frame snapshots (SVG/PNG/JPEG/MP3/JSON)
+  swf2html5 frame <file.swf> <n> -o out.svg   Render root frame n (1-based) as an SVG snapshot
   swf2html5 help                              Show this help
 `;
 
@@ -62,6 +68,23 @@ function main(argv) {
       }
       console.log(`\n${rows.length} files, ${failed} failed. Characters: ${JSON.stringify(totals)}`);
       return failed ? 1 : 0;
+    }
+    case "export": {
+      const out = rest.find((a) => !a.startsWith("-"));
+      if (!target || !out) return fail("export needs a .swf path and an output directory");
+      const m = exportSwf(loadSwf(resolve(target)), resolve(out), { force: rest.includes("--force"), frames: !rest.includes("--no-frames"), sprites: !rest.includes("--no-sprites"), fontPreviews: rest.includes("--font-previews") });
+      const counts = ["images", "shapes", "morphs", "texts", "edittexts", "buttons", "sprites", "fonts", "sounds", "frames"].map((k) => `${k}=${m[k].length}`).join(" ");
+      console.log(`exported to ${resolve(out)}\n${counts}`);
+      if (m.warnings.length) console.log(`warnings (${m.warnings.length}):\n  ` + m.warnings.slice(0, 20).join("\n  "));
+      return 0;
+    }
+    case "frame": {
+      const n = Number(rest[0]);
+      if (!target || !Number.isInteger(n) || n < 1 || !outFile) return fail("frame needs a .swf path, a 1-based frame number and -o out.svg");
+      const swf = loadSwf(resolve(target));
+      if (n > swf.timeline.length) return fail(`frame ${n} out of range (1..${swf.timeline.length})`);
+      writeFileSync(outFile, new SvgRenderer(swf).frameDocument(n - 1));
+      return 0;
     }
     case undefined: case "help": case "--help": case "-h":
       console.log(USAGE); return 0;
