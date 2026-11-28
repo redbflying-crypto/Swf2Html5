@@ -101,5 +101,12 @@ test("buildProject writes movie packages, assets, runtime and index.html", () =>
     const index = JSON.parse(readFileSync(join(out, "swf2html5", "files.json"), "utf8"));
     assert.ok(index.includes("sub/page.movie.json") && index.includes("sub/menu.xml"));
     assert.ok(existsSync(join(out, "swf2html5", "src", "avm1.mjs"))); // bytecode decoder ships with the runtime
+    // Starters and the file:// notice, for people who open index.html from disk.
+    assert.ok(existsSync(join(out, "start.cmd")) && existsSync(join(out, "start.sh")));
+    assert.ok(existsSync(join(out, "swf2html5", "runtime", "serve.ps1")));
+    assert.match(readFileSync(join(out, "start.cmd"), "utf8"), /swf2html5\\runtime\\serve\.ps1/);
+    const html = readFileSync(join(out, "index.html"), "utf8");
+    assert.match(html, /location\.protocol === "file:"/);
+    assert.ok(html.indexOf('location.protocol === "file:"') < html.indexOf('type="module"'), "notice runs before the module script");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

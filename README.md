@@ -67,13 +67,17 @@ index.html?debug                             # logs unsupported calls / missing 
 
 Every query parameter other than `movie` and `debug` becomes a variable on `_level0`
 before its first frame, like FlashVars in the original HTML embed. Pages must be served
-over HTTP: browsers don't load ES modules from `file://`.
+over HTTP: browsers don't load ES modules from `file://`. For people who open the site
+from a folder, the build adds `start.cmd` (Windows: a small PowerShell web server, nothing
+to install) and `start.sh` (macOS/Linux: Python's), and `index.html` explains this when
+it's opened from disk.
 
 ### Output layout
 
 ```text
 site/
   index.html                     player page
+  start.cmd, start.sh            start a local web server and open the site
   swf2html5/runtime/             player, AVM1 interpreter, built-in classes, display objects
   swf2html5/src/svg/             shape/text/morph renderers shared with the build step
   shared/fonts/<hash>.json       embedded fonts, deduplicated across all movies

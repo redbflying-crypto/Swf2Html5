@@ -220,13 +220,22 @@ export function writeRuntime(outDir) {
     ["runtime/player.mjs"], ["runtime/avm1.mjs"], ["runtime/globals.mjs"], ["runtime/display.mjs"], ["runtime/player.css"],
     ["src/svg/util.mjs"], ["src/svg/shape.mjs"], ["src/svg/morph.mjs"], ["src/svg/text.mjs"],
     ["src/avm1.mjs"], ["src/reader.mjs"], // bytecode decoder for base64 action blocks
+    ["runtime/serve.ps1"], // local web server started by start.cmd
   ];
   for (const [f] of files) {
     const dst = join(outDir, "swf2html5", f);
     mkdirSync(dirname(dst), { recursive: true });
     copyFileSync(join(ROOT, f), dst);
   }
+  // Double-click starters: browsers block the player when index.html is opened from disk.
+  copyFileSync(join(ROOT, "runtime/start.cmd"), join(outDir, "start.cmd"));
+  copyFileSync(join(ROOT, "runtime/start.sh"), join(outDir, "start.sh"));
 }
+
+const FILE_URL_MESSAGE = `<div class="swf2html5-message"><h1>Start this page through a web server</h1>
+<p>Browsers block this page's scripts when <code>index.html</code> is opened directly from disk, so nothing can play here.</p>
+<p>In this folder, double-click <b>start.cmd</b> (Windows), or run <code>sh start.sh</code> (macOS, Linux).
+It starts a small web server on this computer and opens the page in your browser.</p></div>`;
 
 export function indexHtml(defaultMovie) {
   return `<!doctype html>
@@ -239,6 +248,9 @@ export function indexHtml(defaultMovie) {
 </head>
 <body>
 <div id="stage" class="swf2html5-stage"></div>
+<script>
+if (location.protocol === "file:") document.getElementById("stage").innerHTML = ${JSON.stringify(FILE_URL_MESSAGE)};
+</script>
 <script type="module">
 import { Player } from "./swf2html5/runtime/player.mjs";
 const params = new URLSearchParams(location.search);
